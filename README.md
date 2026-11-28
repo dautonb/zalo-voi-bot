@@ -1,1 +1,209 @@
-# zalo-voi-bot
+# 🐶 Văn Voi - Zalo Group AI Bot (chạy hoàn toàn trên GitHub Actions)
+
+Bot Zalo đóng vai **Văn Voi**, chú chó 8 tuổi trung thành, thông thái và lầy lội trong nhóm chat. Bot trả lời mọi câu hỏi chính xác nhưng giọng ngây thơ, hay vòi đu đủ / xoong cám / xương, và gửi kèm sticker sau mỗi câu trả lời.
+
+- Python 3.11+, chỉ phụ thuộc thư viện `requests`.
+- Chạy theo **phiên** trên GitHub Actions (Repo **Public** → phút chạy miễn phí).
+- Trí nhớ (`state.json` + lịch sử từng nhóm) lưu ở một **Repo Private** riêng qua GitHub REST API.
+- AI: OpenRouter (mặc định model free).
+
+## 1. Cách hoạt động
+
+```
+                     ┌────────────────────────── GitHub Repo PUBLIC (mã nguồn) ───────────────────────────┐
+ Zalo nhóm           │  Actions: run-bot.yml  (schedule 5 phút + tự nối phiên bằng workflow_dispatch)      │
+ @Voi câu hỏi ─────► │      └─ python bot.py  (1 phiên = 240s)                                             │
+      ▲              │            │ long-poll getUpdates  → trả lời trong vài giây                         │
+      │              └────────────┼────────────────────────────────────────────────────────────────────────┘
+      │ sendMessage               │                │ chat/completions
+      │ + sendSticker             ▼                ▼
+      └────────────── Zalo Bot API        OpenRouter (openrouter/free)
+                                  │
+                                  │ đọc/ghi state.json, chats/{chat_id}.json (GitHub Contents API + PAT)
+                                  ▼
+                        GitHub Repo PRIVATE (trí nhớ)
+```
+
+Mỗi phiên:
+1. Đọc `state.json` + kiểm tra repo trí nhớ thật sự là **private** (nếu public, bot từ chối chạy để không lộ lịch sử chat).
+2. Long-poll `getUpdates` liên tục trong `RUN_DURATION_SECONDS` giây (mặc định **240**).
+3. Mỗi tin nhắn: làm sạch `@TênBot` → gọi OpenRouter (kèm tối đa 16 tin gần nhất của nhóm) → đổi Markdown thành văn bản thuần → chia nhỏ nếu > 1900 ký tự → gửi tin → gửi sticker.
+4. Hết giờ (hoặc bị huỷ bằng SIGTERM): lưu `last_offset` + lịch sử lên Repo Private rồi thoát với exit code 0.
+5. Bước cuối của workflow tự kích hoạt phiên kế tiếp (`gh workflow run`), còn `schedule` mỗi 5 phút là lưới an toàn nếu chuỗi bị đứt. Nhờ `concurrency`, chỉ có **một** phiên chạy tại một thời điểm.
+
+> **Về hai con số 240 giây và 20400 giây trong yêu cầu gốc:** mặc định mình dùng **240 giây**. Nếu muốn phiên rất dài (20400 giây ≈ 5 giờ 40 phút, vẫn dưới giới hạn 6 giờ của GitHub), tạo biến `RUN_DURATION_SECONDS = 20400` **và** `JOB_TIMEOUT_MINUTES = 350` (xem mục 5).
+
+### Những điều cần biết về Zalo Bot API
+- **Nhóm Zalo đang ở giai đoạn beta: bot chỉ nhận được tin khi có người `@mention` bot hoặc reply tin của bot.** Bot không thể "nghe" mọi tin trong nhóm, đây là giới hạn của Zalo chứ không phải của code.
+- `getUpdates` hết thời gian chờ mà không có tin sẽ trả lỗi `408`: bot coi đó là bình thường.
+- `getUpdates` và webhook loại trừ nhau. Nếu bot từng đặt webhook, Zalo trả `409`; bot tự gọi `deleteWebhook` rồi poll lại.
+- Tài liệu Zalo mình tìm được không nói rõ `getUpdates` có tham số `offset` hay không. Vì vậy bot làm **hai lớp**: (1) nếu Zalo trả về `update_id`, bot lưu `last_offset = id + 1` và gửi lại ở lần poll sau (nếu Zalo báo lỗi 400 vì `offset`, bot tự bỏ tham số này); (2) luôn lưu 300 `message_id` gần nhất vào `state.json` để **không bao giờ trả lời trùng**, dù Zalo có hỗ trợ `offset` hay không.
+- Giữa hai phiên có khoảng nối khoảng **20-40 giây** (khởi động runner). Zalo giữ tin trong hàng đợi bao lâu thì mình không tìm thấy tài liệu chính thức; nếu bạn thấy mất tin ở khoảng nối, hãy tăng `RUN_DURATION_SECONDS`.
+- **Hạn mức gửi tin:** theo tài liệu của một số dự án cộng đồng, gói miễn phí của Zalo Bot giới hạn khoảng **3.000 tin nhắn gửi đi mỗi tháng** (hãy kiểm tra lại trong Zalo Bot Creator). Mỗi câu trả lời tốn 1 tin + 1 sticker (+ thêm nếu tin dài bị chia). Để tiết kiệm, đặt `STICKER_PROBABILITY=0.5`.
+
+## 2. Cấu trúc dự án
+
+```
+.
+├── bot.py                      # polling theo phiên, xử lý lệnh, điều phối
+├── openrouter_client.py        # gọi OpenRouter + system prompt chú chó + format văn bản Zalo
+├── github_storage.py           # đọc/ghi state.json & chats/{chat_id}.json lên Repo Private
+├── requirements.txt            # requests
+├── .gitignore
+├── README.md
+└── .github/workflows/run-bot.yml
+```
+
+## 3. Chuẩn bị (làm một lần)
+
+### Bước 1. Tạo bot Zalo và lấy token
+1. Trên Zalo, mở official account **Zalo Bot Manager** (hoặc mini app **Zalo Bot Creator**) → **Tạo bot**. Tên bot phải bắt đầu bằng "Bot" (ví dụ `Bot Voi`).
+2. Zalo gửi cho bạn **Bot Token** (dạng `123456789:abc-xyz...`). Giữ kín token này.
+3. **Mời bot vào nhóm:** trong trang thông tin bot chọn **"Mời Bot vào nhóm"** → gửi link vào nhóm → **trưởng nhóm** bấm link → **Xác nhận**. (Giao diện Zalo có thể thay đổi theo thời gian.)
+4. Ghi lại **tên hiển thị chính xác** của bot (ví dụ `Bot Voi`) để dùng cho secret `BOT_NAME`.
+
+### Bước 2. Lấy OpenRouter API key
+Vào https://openrouter.ai → **Keys** → tạo key (dạng `sk-or-...`). Model mặc định dùng gói free nên không cần nạp tiền.
+
+### Bước 3. Tạo Repo **Private** để lưu trí nhớ
+1. GitHub → **New repository** → tên ví dụ `zalo-voi-memory` → chọn **Private** → tick **Add a README file** (để repo có sẵn nhánh mặc định) → **Create repository**.
+2. Ghi lại `MEMORY_REPO` = `ten-github-cua-ban/zalo-voi-memory`.
+
+### Bước 4. Tạo Fine-grained Personal Access Token (`PAT_TOKEN`)
+1. GitHub → avatar → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
+2. **Resource owner**: tài khoản của bạn. **Expiration**: chọn thời hạn (nhớ gia hạn khi hết hạn, vì hết hạn bot sẽ báo lỗi 401).
+3. **Repository access** → **Only select repositories** → chọn **chỉ** `zalo-voi-memory`.
+4. **Repository permissions** → **Contents: Read and write** (Metadata: Read-only được tự thêm).
+5. **Generate token** và sao chép token (`github_pat_...`).
+
+### Bước 5. Tạo Repo **Public** chứa mã nguồn
+1. GitHub → **New repository** → tên ví dụ `zalo-voi-bot` → chọn **Public**.
+2. Đẩy mã nguồn lên:
+
+```bash
+cd zalo-voi-bot
+git init -b main
+git add .
+git commit -m "Zalo Voi bot"
+git remote add origin https://github.com/ten-github-cua-ban/zalo-voi-bot.git
+git push -u origin main
+```
+
+### Bước 6. Dán Secrets vào Repo Public
+Repo Public → **Settings** → **Secrets and variables** → **Actions** → tab **Secrets** → **New repository secret**:
+
+| Secret | Giá trị |
+|---|---|
+| `ZALO_BOT_TOKEN` | Token bot Zalo (Bước 1) |
+| `OPENROUTER_API_KEY` | Key OpenRouter (Bước 2) |
+| `MEMORY_REPO` | `ten-github-cua-ban/zalo-voi-memory` (Bước 3) |
+| `PAT_TOKEN` | Fine-grained token (Bước 4) |
+| `BOT_NAME` | Tên hiển thị của bot trên Zalo, ví dụ `Bot Voi` (dùng để xoá `@Bot Voi` khỏi câu hỏi) |
+
+### Bước 7. Bật Actions và chạy thử
+1. Vào tab **Actions** của Repo Public. Nếu GitHub hỏi, bấm **"I understand my workflows, go ahead and enable them"**.
+2. Chọn workflow **Run Zalo Dog Bot** → **Run workflow** → tick **"Chỉ kiểm tra token / repo / model"** → **Run workflow**.
+3. Mở lần chạy đó và đọc log. Bạn cần thấy ✅ ở cả Zalo, GitHub và OpenRouter. Dòng ❌ cho biết chính xác cái gì sai (xem mục 7).
+4. Chạy lại **Run workflow** lần nữa, **bỏ tick** kiểm tra. Bot bắt đầu chạy phiên đầu tiên và sau đó tự nối phiên liên tục.
+5. Vào nhóm Zalo nhắn: `@Bot Voi chào Voi, 1 + 1 bằng mấy?` → Voi sẽ trả lời trong vài giây.
+
+## 4. Lệnh trong nhóm
+
+Gõ kèm `@tên bot` (hoặc reply tin của bot):
+
+| Lệnh | Tác dụng |
+|---|---|
+| `/reset` hoặc `/xoa` | Xoá trí nhớ của nhóm đó (xoá `chats/{chat_id}.json` trên Repo Private) |
+| `/help` | Hướng dẫn ngắn |
+| `/id` | Hiện `chat_id` của nhóm (dùng cho `ALLOWED_CHAT_IDS`) |
+| `/sticker <id>` | Gửi thử một sticker để kiểm tra sticker ID |
+
+## 5. Cấu hình tuỳ chọn
+
+Đặt ở **Settings → Secrets and variables → Actions → tab Variables** (không phải bí mật). Biến để trống thì bot dùng giá trị mặc định.
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `RUN_DURATION_SECONDS` | `240` | Thời lượng một phiên (giây) |
+| `JOB_TIMEOUT_MINUTES` | `15` | Giới hạn thời gian của job. Nếu tăng `RUN_DURATION_SECONDS` hãy tăng cả biến này (tối đa 360) |
+| `AUTO_CHAIN` | bật | Đặt `false` để tắt việc tự nối phiên (khi đó chỉ còn `schedule`) |
+| `OPENROUTER_MODEL` | `openrouter/free` | Model chính |
+| `OPENROUTER_FALLBACK_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Model dự phòng khi model chính lỗi/429 |
+| `STICKER_IDS` | (trống) | Danh sách sticker ID cách nhau bằng dấu phẩy; bot chọn ngẫu nhiên một cái sau mỗi câu trả lời |
+| `STICKER_PROBABILITY` | `1.0` | Xác suất gửi sticker (0 → 1). `0.5` = gửi một nửa số lần, tiết kiệm hạn mức |
+| `ALLOWED_CHAT_IDS` | (trống = mọi nhóm) | Chỉ trả lời các `chat_id` này, nên đặt để người lạ thêm bot vào nhóm khác không ăn hết hạn mức AI |
+| `ALLOW_PRIVATE` | `true` | Có trả lời tin nhắn riêng (1-1) không |
+| `MAX_HISTORY_MESSAGES` | `16` | Số tin gần nhất của mỗi nhóm được nhớ |
+| `MAX_MESSAGE_AGE_SECONDS` | `0` (tắt) | Bỏ qua tin cũ hơn N giây (chống bị "dội" tin cũ sau khi bot ngưng lâu) |
+| `SEND_TYPING` | `false` | Gửi trạng thái "đang soạn tin" (tốn thêm một lượt gọi API mỗi tin) |
+| `SYSTEM_PROMPT` | (xem code) | Ghi đè hoàn toàn tính cách chú chó |
+| `MEMORY_BRANCH` | (nhánh mặc định) | Nhánh của Repo Private nếu muốn dùng nhánh khác |
+| `ZALO_USE_OFFSET` | `true` | Đặt `false` để không bao giờ gửi `offset` cho `getUpdates` |
+
+Muốn đổi tính cách chú chó: sửa hằng số `DEFAULT_SYSTEM_PROMPT` trong `openrouter_client.py`, hoặc đặt biến `SYSTEM_PROMPT`.
+
+### Lấy sticker ID
+Bot chỉ gửi sticker khi bạn đã cấu hình `STICKER_IDS`. Sticker phải dùng **sticker ID** hợp lệ của Zalo (tài liệu Zalo tham chiếu trang https://stickers.zaloapp.com/). Một số người dùng báo ID của *cả gói* sẽ bị từ chối với lỗi `425 The sticker is invalid`. Mình không có sẵn danh sách ID đã kiểm chứng nên **không nhúng ID mặc định**. Cách làm:
+1. Lấy một vài sticker ID theo hướng dẫn của Zalo Bot Platform.
+2. Trong nhóm gõ `@Bot Voi /sticker <id>` để thử. Gửi được là dùng được.
+3. Dán các ID dùng được vào biến `STICKER_IDS` (ví dụ `id1,id2,id3`).
+
+Nếu một ID bị Zalo từ chối, bot ghi cảnh báo vào log và không dùng lại ID đó trong phiên đó. Câu trả lời vẫn có emoji 🐶🦴 do chính model viết.
+
+### Về model
+Mặc định gọi `openrouter/free`; nếu model đó lỗi hoặc bị `429` bot thử tiếp `baidu/ernie-5.5-flash-preview:free`. Nếu **cả hai** đều `429`, Voi trả lời: *"Ẳng ẳng! Voi chạy nhiều quá mệt rồi..."*. Mình chưa kiểm chứng được các model ID free này còn tồn tại hay không (danh sách free của OpenRouter thay đổi thường xuyên); nếu log báo `404`/lỗi model, hãy đổi `OPENROUTER_MODEL` / `OPENROUTER_FALLBACK_MODEL` sang model free khác trên https://openrouter.ai/models?max_price=0.
+
+## 6. Dữ liệu lưu trên Repo Private
+
+```
+zalo-voi-memory/
+├── state.json                 # {"last_offset": ..., "processed_ids": [300 id gần nhất]}
+└── chats/
+    └── {chat_id}.json         # {"chat_id", "updated_at", "messages": [≤16 tin gần nhất]}
+```
+
+- Chỉ ghi khi có thay đổi: phiên "im lặng" (không ai nhắn) **không tạo commit nào**.
+- Trong phiên, bot ghi định kỳ (mỗi `FLUSH_INTERVAL_SECONDS`, mặc định 20 giây) sau khi đã trả lời, và ghi lần cuối khi hết phiên hoặc khi nhận SIGTERM/SIGINT (ví dụ bạn bấm Cancel workflow).
+- Nếu tải lịch sử một nhóm bị lỗi tạm thời, bot vẫn trả lời (không có trí nhớ) và **không ghi đè** lịch sử cũ.
+
+## 7. Xử lý sự cố
+
+| Hiện tượng | Nguyên nhân / cách xử lý |
+|---|---|
+| Log: `Thiếu biến môi trường/Secrets: ...` | Chưa thêm secret đó (Bước 6). Tên phải đúng chính xác, phân biệt hoa/thường |
+| `PAT_TOKEN sai hoặc đã hết hạn (HTTP 401)` | Tạo lại token ở Bước 4 và cập nhật secret |
+| `Không thấy repo ... (HTTP 404)` | Sai `MEMORY_REPO`, hoặc PAT chưa được cấp quyền vào repo đó |
+| `PAT_TOKEN không có quyền ghi` | Token thiếu **Contents: Read and write** |
+| `Repo ... đang là PUBLIC` | Chuyển repo trí nhớ sang Private (bot từ chối chạy để không lộ chat) |
+| `Zalo API lỗi 401/403` lúc `getMe` | Sai `ZALO_BOT_TOKEN` |
+| Bot không trả lời trong nhóm | (1) Phải `@tên bot` hoặc reply tin của bot, không `@` thì Zalo không gửi tin cho bot. (2) Bot đã được thêm vào nhóm chưa? (3) `BOT_NAME` có đúng tên hiển thị không? (4) Nếu đã đặt `ALLOWED_CHAT_IDS`, `chat_id` của nhóm có trong danh sách không (dùng `/id` để xem)? |
+| Câu hỏi còn dính `@Bot ...` | `BOT_NAME` sai hoặc thiếu |
+| `getUpdates bị chặn (409)` | Đang có webhook; bot tự gọi `deleteWebhook`. Nếu vẫn lỗi, kiểm tra không có dịch vụ khác đang dùng cùng token |
+| Bot trả lời trùng / "chia nhau" tin | Có hai nơi cùng poll một token (ví dụ bạn đang chạy bot ở máy cá nhân trong lúc Actions chạy). Tắt một bên |
+| `Zalo không nhận sticker (425)` | Sticker ID sai, xem mục "Lấy sticker ID" |
+| Voi luôn trả lời "Ẳng ẳng! mệt rồi" | Model free đang bị giới hạn lượt (429). Đợi một lúc, hoặc đổi model, hoặc dùng key có nạp credit |
+| Bot ngừng chạy sau vài tuần | GitHub **tự tắt workflow `schedule` của Repo Public sau 60 ngày không có hoạt động** (commit...). Vào tab Actions → bật lại workflow rồi **Run workflow** (hoặc push một commit nhỏ) |
+| Muốn dừng bot | Tạo biến `AUTO_CHAIN=false`, rồi bấm Cancel lần chạy hiện tại; hoặc Actions → workflow → **⋯ → Disable workflow** |
+
+## 8. Bảo mật
+
+- **Log của Repo Public ai cũng đọc được.** Vì vậy bot **không bao giờ log nội dung tin nhắn**: chỉ log metadata (độ dài, mã nhóm đã băm 6 ký tự). Mọi token đều bị che thành `***` kể cả trong traceback. Nếu bạn tự thêm `print`/log, đừng in nội dung chat hay secrets.
+- Secrets của Actions không được truyền cho workflow chạy từ fork. Workflow này chỉ chạy bằng `schedule` / `workflow_dispatch`, nên người ngoài không thể kích hoạt.
+- Chỉ cấp cho PAT quyền tối thiểu: **một** repo, **Contents: Read and write**. Đặt hạn dùng và nhớ gia hạn.
+- Đặt `ALLOWED_CHAT_IDS` để chỉ nhóm của bạn dùng được bot.
+- Lịch sử chat được gửi sang OpenRouter và nhà cung cấp model free. Đừng dùng bot cho thông tin nhạy cảm.
+
+## 9. Chạy thử trên máy cá nhân (tuỳ chọn)
+
+```bash
+pip install -r requirements.txt
+export ZALO_BOT_TOKEN='...' OPENROUTER_API_KEY='...' PAT_TOKEN='...'
+export MEMORY_REPO='ten-github-cua-ban/zalo-voi-memory' BOT_NAME='Bot Voi'
+
+python bot.py --check                 # kiểm tra token / repo / model rồi thoát
+RUN_DURATION_SECONDS=60 python bot.py # chạy một phiên 60 giây
+```
+
+> Đừng chạy ở máy cá nhân trong lúc workflow trên GitHub đang chạy: hai bên cùng poll một token sẽ "chia nhau" tin nhắn.
+
+Mã thoát: `0` khi phiên kết thúc bình thường; `1` khi cấu hình sai hoặc không dùng được Zalo / Repo Private (lúc đó chuỗi tự nối phiên dừng lại để bạn thấy lỗi, và `schedule` sẽ thử lại sau vài phút).

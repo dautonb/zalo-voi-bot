@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Bí mật - KHÔNG BAO GIỜ commit
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+
+# Dữ liệu cục bộ (trí nhớ thật nằm ở Repo Private, không nằm ở đây)
+state.json
+chats/
+
+# Hệ điều hành / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
