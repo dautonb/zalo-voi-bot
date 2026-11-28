@@ -144,7 +144,7 @@ class Config:
             bot_name=env_str("BOT_NAME"),
             memory_branch=env_str("MEMORY_BRANCH") or None,
             allow_public_memory_repo=env_bool("ALLOW_PUBLIC_MEMORY_REPO", False),
-            run_duration=env_int("RUN_DURATION_SECONDS", 240, minimum=5),
+            run_duration=env_int("RUN_DURATION_SECONDS", 20400, minimum=5),
             poll_timeout=env_int("POLL_TIMEOUT_SECONDS", 25, minimum=1, maximum=30),
             model=env_str("OPENROUTER_MODEL", DEFAULT_MODEL),
             fallback_model=env_str("OPENROUTER_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL),
