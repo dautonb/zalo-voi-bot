@@ -1,0 +1,84 @@
+name: Run Zalo Dog Bot
+
+on:
+  # Lưới an toàn: cứ ~5 phút kích hoạt 1 lần (GitHub cho phép tối thiểu 5 phút, có thể trễ).
+  schedule:
+    - cron: "*/5 * * * *"
+  # Chạy tay hoặc để bot tự kích hoạt phiên kế tiếp (xem bước cuối).
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: "Chỉ kiểm tra token / repo / model rồi thoát (không chạy bot)"
+        type: boolean
+        default: false
+      duration_seconds:
+        description: "Số giây của phiên (để trống = dùng biến RUN_DURATION_SECONDS hoặc 240)"
+        type: string
+        required: false
+
+# actions: write → cho phép bước cuối tự kích hoạt lại workflow bằng GITHUB_TOKEN
+permissions:
+  contents: read
+  actions: write
+
+# CHỈ 1 phiên chạy tại một thời điểm: 2 phiên cùng poll 1 token sẽ "chia nhau" tin nhắn
+# và ghi đè trí nhớ của nhau. Phiên mới sẽ xếp hàng chờ phiên đang chạy kết thúc.
+concurrency:
+  group: zalo-dog-bot
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    # Phiên mặc định 240s nên 15 phút là dư. Nếu đặt RUN_DURATION_SECONDS lớn hơn,
+    # hãy đặt thêm biến JOB_TIMEOUT_MINUTES lớn hơn (tối đa 360).
+    timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MINUTES || '15') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Run bot
+        env:
+          PYTHONUNBUFFERED: "1"
+          # --- Secrets (bắt buộc) ---
+          ZALO_BOT_TOKEN: ${{ secrets.ZALO_BOT_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MEMORY_REPO: ${{ secrets.MEMORY_REPO }}
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+          BOT_NAME: ${{ secrets.BOT_NAME }}
+          # --- Biến tuỳ chọn (Settings → Secrets and variables → Actions → Variables) ---
+          RUN_DURATION_SECONDS: ${{ inputs.duration_seconds || vars.RUN_DURATION_SECONDS }}
+          CHECK_ONLY: ${{ inputs.check_only }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          OPENROUTER_FALLBACK_MODEL: ${{ vars.OPENROUTER_FALLBACK_MODEL }}
+          STICKER_IDS: ${{ vars.STICKER_IDS }}
+          STICKER_PROBABILITY: ${{ vars.STICKER_PROBABILITY }}
+          ALLOWED_CHAT_IDS: ${{ vars.ALLOWED_CHAT_IDS }}
+          ALLOW_PRIVATE: ${{ vars.ALLOW_PRIVATE }}
+          MAX_HISTORY_MESSAGES: ${{ vars.MAX_HISTORY_MESSAGES }}
+          MAX_MESSAGE_AGE_SECONDS: ${{ vars.MAX_MESSAGE_AGE_SECONDS }}
+          SEND_TYPING: ${{ vars.SEND_TYPING }}
+          MEMORY_BRANCH: ${{ vars.MEMORY_BRANCH }}
+          ZALO_USE_OFFSET: ${{ vars.ZALO_USE_OFFSET }}
+          SYSTEM_PROMPT: ${{ vars.SYSTEM_PROMPT }}
+        run: python bot.py
+
+      # Tự kích hoạt phiên kế tiếp ngay khi phiên này kết thúc thành công, để bot gần như
+      # chạy liên tục. Phiên mới sẽ xếp hàng (concurrency) và bắt đầu ngay khi phiên này xong.
+      # Tắt bằng cách tạo biến AUTO_CHAIN = false. Nếu phiên lỗi, chuỗi dừng và `schedule`
+      # sẽ khởi động lại sau vài phút.
+      - name: Trigger next session
+        if: ${{ success() && vars.AUTO_CHAIN != 'false' && inputs.check_only != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: gh workflow run run-bot.yml --ref "$REF_NAME"
