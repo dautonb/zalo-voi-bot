@@ -41,6 +41,36 @@ log = logging.getLogger("voi.bot")
 
 ZALO_API_BASE = "https://bot-api.zaloplatforms.com"
 
+# Danh sách sticker mặc định: sau mỗi câu trả lời bot chọn ngẫu nhiên một ID. Được dùng khi biến
+# STICKER_IDS chưa đặt hoặc để trống; đặt STICKER_IDS để thay bằng danh sách của bạn.
+# ID nào bị Zalo từ chối (lỗi 425...) sẽ tự bị bỏ qua trong phần còn lại của phiên.
+# Muốn TẮT sticker: đặt biến STICKER_PROBABILITY=0.
+DEFAULT_STICKER_IDS: tuple[str, ...] = (
+    "009cc1d1fd9414ca4d85",
+    "fde13fac03e9eab7b3f8",
+    "7468b7258b60623e3b71",
+    "0403d84ee40b0d55541a",
+    "c47b19362573cc2d9562",
+    "06ded893e4d60d8854c7",
+    "aa457508494da013f95c",
+    "8d73553e697b8025d96a",
+    "aab673fb4fbea6e0ffaf",
+    "a34979044541ac1ff550",
+    "a4d57f9843ddaa83f3cc",
+    "df9f0bd23797dec98786",
+    "80c6f9afc5ea2cb475fb",
+    "4bd131b80dfde4a3bdec",
+    "b669cd00f145181b4154",
+    "4a4b3e220267eb39b276",
+    "da04af6d93287a762339",
+    "54cf22a61ee3f7bdaef2",
+    "bc1fcb76f7331e6d4722",
+    "0ca67ccf408aa9d4f09b",
+    "b0e5c18cfdc914974dd8",
+    "27ea558369c68098d9d7",
+    "4d1e3e770232eb6cb223",
+)
+
 HELP_TEXT = (
     "Gâu gâu! Em là Văn Voi 🐶\n"
     "- @tag em hoặc reply tin của em để hỏi bất cứ điều gì\n"
@@ -96,7 +126,9 @@ def env_bool(name: str, default: bool) -> bool:
 
 
 def env_list(name: str) -> tuple[str, ...]:
-    return tuple(p for p in re.split(r"[,\s]+", env_str(name)) if p)
+    """Tách danh sách theo dấu phẩy/chấm phẩy/khoảng trắng; bỏ dấu nháy, ngoặc; bỏ trùng."""
+    parts = (p.strip("\"'`[](){}") for p in re.split(r"[,;\s]+", env_str(name)))
+    return tuple(dict.fromkeys(p for p in parts if p))
 
 
 @dataclass(frozen=True)
@@ -153,7 +185,7 @@ class Config:
             temperature=env_float("TEMPERATURE", 0.8, 0.0, 2.0),
             llm_timeout=env_int("LLM_TIMEOUT_SECONDS", 60, minimum=10, maximum=180),
             max_history=env_int("MAX_HISTORY_MESSAGES", 16, minimum=2, maximum=60),
-            sticker_ids=env_list("STICKER_IDS"),
+            sticker_ids=env_list("STICKER_IDS") or DEFAULT_STICKER_IDS,
             sticker_probability=env_float("STICKER_PROBABILITY", 1.0, 0.0, 1.0),
             allowed_chat_ids=frozenset(env_list("ALLOWED_CHAT_IDS")),
             allow_private=env_bool("ALLOW_PRIVATE", True),
@@ -360,6 +392,7 @@ class VoiBot:
         self._stopping = False
         self._webhook_deleted = False
         self._bad_stickers: set[str] = set()
+        self._warned_no_sticker = False
         self._last_flush = time.monotonic()
 
     # -- chuẩn bị -------------------------------------------------------------
@@ -373,6 +406,23 @@ class VoiBot:
         log.info("Zalo bot sẵn sàng (id=%s…, %d tên để nhận diện @mention)", self.bot_id[:4], len(self.names))
         if not self.names:
             log.warning("Chưa biết tên bot để lọc @mention - hãy đặt secret BOT_NAME đúng tên bot trên Zalo")
+        self._log_sticker_config()
+
+    def _log_sticker_config(self) -> None:
+        ids = self.cfg.sticker_ids
+        if not ids:
+            log.warning(
+                "STICKER_IDS đang TRỐNG nên bot sẽ KHÔNG gửi sticker. Hãy đặt STICKER_IDS (tab Variables), "
+                "rồi Cancel phiên hiện tại hoặc chờ phiên kế tiếp để cấu hình mới có hiệu lực"
+            )
+            return
+        source = "biến STICKER_IDS" if env_str("STICKER_IDS") else "mặc định trong code"
+        log.info(
+            "Sticker: %d ID (%s), xác suất gửi %d%%", len(ids), source, round(self.cfg.sticker_probability * 100)
+        )
+        for sid in ids:
+            if not re.fullmatch(r"[0-9a-fA-F]{20}", sid):
+                log.warning("Sticker ID %r không có dạng 20 ký tự hex thường gặp; nếu Zalo báo 425 thì ID này sai", sid)
 
     def request_stop(self) -> None:
         self._stopping = True
@@ -553,12 +603,20 @@ class VoiBot:
         return bool(chunks)
 
     def maybe_send_sticker(self, chat_id: str) -> None:
+        if not self.cfg.sticker_ids:
+            return
         pool = [s for s in self.cfg.sticker_ids if s not in self._bad_stickers]
-        if not pool or random.random() >= self.cfg.sticker_probability:
+        if not pool:
+            if not self._warned_no_sticker:
+                self._warned_no_sticker = True
+                log.warning("Mọi sticker ID đều bị Zalo từ chối trong phiên này, bot sẽ không gửi sticker nữa")
+            return
+        if random.random() >= self.cfg.sticker_probability:
             return
         sticker = random.choice(pool)
         try:
             self.zalo.send_sticker(chat_id, sticker)
+            log.info("Đã gửi sticker (nhóm %s)", chat_tag(chat_id))
         except ZaloApiError as exc:
             log.warning("Gửi sticker thất bại: %s", exc)
             if exc.code in (400, 404, 425):  # ID sai → không thử lại trong phiên này
@@ -615,9 +673,13 @@ def run_check(cfg: Config, zalo: ZaloClient, llm: OpenRouterClient, storage: Git
             ok = False
             log.error("❌ OpenRouter: model %s lỗi: %s", model, exc)
     if cfg.sticker_ids:
-        log.info("ℹ️ Đã cấu hình %d sticker ID (dùng lệnh /sticker <id> trong nhóm để thử)", len(cfg.sticker_ids))
+        source = "biến STICKER_IDS" if env_str("STICKER_IDS") else "mặc định trong code"
+        log.info(
+            "ℹ️ Có %d sticker ID (%s), xác suất gửi %d%%. Dùng /sticker <id> trong nhóm để thử ID khác",
+            len(cfg.sticker_ids), source, round(cfg.sticker_probability * 100),
+        )
     else:
-        log.info("ℹ️ Chưa cấu hình STICKER_IDS nên bot sẽ không gửi sticker")
+        log.info("ℹ️ Không có sticker ID nên bot sẽ không gửi sticker")
     log.info("Kết quả kiểm tra: %s", "TẤT CẢ OK" if ok else "CÓ LỖI, xem các dòng ❌ ở trên")
     return 0 if ok else 1
 

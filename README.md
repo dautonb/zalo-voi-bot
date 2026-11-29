@@ -133,8 +133,8 @@ Gõ kèm `@tên bot` (hoặc reply tin của bot):
 | `AUTO_CHAIN` | bật | Đặt `false` để tắt việc tự nối phiên (khi đó chỉ còn `schedule`) |
 | `OPENROUTER_MODEL` | `openrouter/free` | Model chính |
 | `OPENROUTER_FALLBACK_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Model dự phòng khi model chính lỗi/429 |
-| `STICKER_IDS` | (trống) | Danh sách sticker ID cách nhau bằng dấu phẩy; bot chọn ngẫu nhiên một cái sau mỗi câu trả lời |
-| `STICKER_PROBABILITY` | `1.0` | Xác suất gửi sticker (0 → 1). `0.5` = gửi một nửa số lần, tiết kiệm hạn mức |
+| `STICKER_IDS` | 23 ID mặc định trong `bot.py` (`DEFAULT_STICKER_IDS`) | Danh sách sticker ID cách nhau bằng dấu phẩy (không cần dấu nháy); bot chọn ngẫu nhiên một cái sau mỗi câu trả lời. Để trống hoặc không đặt thì dùng ID mặc định. Đặt ở tab **Variables** (lỡ đặt ở tab Secrets thì bot vẫn đọc được) |
+| `STICKER_PROBABILITY` | `1.0` | Xác suất gửi sticker (0 → 1). `0.5` = gửi một nửa số lần, tiết kiệm hạn mức; `0` = tắt hẳn sticker |
 | `ALLOWED_CHAT_IDS` | (trống = mọi nhóm) | Chỉ trả lời các `chat_id` này, nên đặt để người lạ thêm bot vào nhóm khác không ăn hết hạn mức AI |
 | `ALLOW_PRIVATE` | `true` | Có trả lời tin nhắn riêng (1-1) không |
 | `MAX_HISTORY_MESSAGES` | `16` | Số tin gần nhất của mỗi nhóm được nhớ |
@@ -147,7 +147,7 @@ Gõ kèm `@tên bot` (hoặc reply tin của bot):
 Muốn đổi tính cách chú chó: sửa hằng số `DEFAULT_SYSTEM_PROMPT` trong `openrouter_client.py`, hoặc đặt biến `SYSTEM_PROMPT`.
 
 ### Lấy sticker ID
-Bot chỉ gửi sticker khi bạn đã cấu hình `STICKER_IDS`. Sticker phải dùng **sticker ID** hợp lệ của Zalo (tài liệu Zalo tham chiếu trang https://stickers.zaloapp.com/). Một số người dùng báo ID của *cả gói* sẽ bị từ chối với lỗi `425 The sticker is invalid`. Mình không có sẵn danh sách ID đã kiểm chứng nên **không nhúng ID mặc định**. Cách làm:
+Bot gửi sticker sau mỗi câu trả lời bằng ID mặc định trong `bot.py` (`DEFAULT_STICKER_IDS`) hoặc danh sách trong biến `STICKER_IDS`. Sticker phải dùng **sticker ID** hợp lệ của Zalo (tài liệu Zalo tham chiếu trang https://stickers.zaloapp.com/). Một số người dùng báo ID của *cả gói* sẽ bị từ chối với lỗi `425 The sticker is invalid`. Mình không tự kiểm chứng được các ID này. Danh sách mặc định trong code gồm 23 ID do bạn cung cấp; ID nào bị Zalo từ chối thì bot tự bỏ qua trong phần còn lại của phiên, và log ghi rõ dòng `Gửi sticker thất bại`. Cách thêm hoặc thay ID:
 1. Lấy một vài sticker ID theo hướng dẫn của Zalo Bot Platform.
 2. Trong nhóm gõ `@Bot Voi /sticker <id>` để thử. Gửi được là dùng được.
 3. Dán các ID dùng được vào biến `STICKER_IDS` (ví dụ `id1,id2,id3`).
@@ -184,7 +184,7 @@ zalo-voi-memory/
 | Câu hỏi còn dính `@Bot ...` | `BOT_NAME` sai hoặc thiếu |
 | `getUpdates bị chặn (409)` | Đang có webhook; bot tự gọi `deleteWebhook`. Nếu vẫn lỗi, kiểm tra không có dịch vụ khác đang dùng cùng token |
 | Bot trả lời trùng / "chia nhau" tin | Có hai nơi cùng poll một token (ví dụ bạn đang chạy bot ở máy cá nhân trong lúc Actions chạy). Tắt một bên |
-| `Zalo không nhận sticker (425)` | Sticker ID sai, xem mục "Lấy sticker ID" |
+| Bot không gửi sticker | Mở log của lần chạy và tìm các dòng sau khi bot khởi động. Trước hết nhớ rằng phiên dài 5 giờ 40 phút chỉ đọc cấu hình và dùng mã nguồn lúc khởi động, nên sau khi sửa code hoặc biến phải **Cancel phiên đang chạy**. Dòng `Sticker: N ID (...)` ngay sau `Zalo bot sẵn sàng` cho biết bot đang dùng ID từ biến `STICKER_IDS` hay ID mặc định trong code; không thấy dòng này nghĩa là phiên đang chạy bản code cũ. Nếu sau mỗi câu trả lời có dòng `Gửi sticker thất bại: Zalo API lỗi 425` thì ID sai/không hợp lệ (xem mục "Lấy sticker ID"); dòng `Đã gửi sticker` nghĩa là Zalo đã nhận lệnh. Bot cũng không gửi sticker khi câu trả lời là lời xin lỗi "Ẳng ẳng" (lỗi 429). Dùng `/sticker <id>` trong nhóm để thử riêng một ID |
 | Voi luôn trả lời "Ẳng ẳng! mệt rồi" | Model free đang bị giới hạn lượt (429). Đợi một lúc, hoặc đổi model, hoặc dùng key có nạp credit |
 | Bot ngừng chạy sau vài tuần | GitHub **tự tắt workflow `schedule` của Repo Public sau 60 ngày không có hoạt động** (commit...). Vào tab Actions → bật lại workflow rồi **Run workflow** (hoặc push một commit nhỏ) |
 | Muốn dừng bot | Tạo biến `AUTO_CHAIN=false`, rồi bấm Cancel lần chạy hiện tại; hoặc Actions → workflow → **⋯ → Disable workflow** |
