@@ -60,6 +60,7 @@ jobs:
           RUN_DURATION_SECONDS: ${{ inputs.duration_seconds || vars.RUN_DURATION_SECONDS }}
           CHECK_ONLY: ${{ inputs.check_only }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          OPENROUTER_FALLBACK_MODELS: ${{ vars.OPENROUTER_FALLBACK_MODELS }}
           OPENROUTER_FALLBACK_MODEL: ${{ vars.OPENROUTER_FALLBACK_MODEL }}
           STICKER_IDS: ${{ vars.STICKER_IDS || secrets.STICKER_IDS }}
           STICKER_PROBABILITY: ${{ vars.STICKER_PROBABILITY }}
