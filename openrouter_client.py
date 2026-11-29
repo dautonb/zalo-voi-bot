@@ -18,13 +18,17 @@ log = logging.getLogger("voi.llm")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # Model chính: chọn vì đã chạy ổn định thực tế (trả lời nhanh, không trả nội dung rỗng).
-DEFAULT_MODEL = "baidu/ernie-5.5-flash-preview:free"
+DEFAULT_MODEL = "particle-ai/particle-1:free"
 # Hai model dự phòng (chỉ dùng ID ":free" nên không bao giờ bị tính tiền). Chọn dòng chat/instruct
 # đa ngôn ngữ (Gemma 4); cố ý KHÔNG chọn router (openrouter/free) và các model suy luận như
 # Nemotron / Ling / Flint vì hay dùng hết max_tokens cho phần "nghĩ" và trả về nội dung rỗng.
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
     "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
+    "baidu/ernie-5.5-flash-preview:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3.5-super-vl:free"
 )
 
 # Hạn mức chung của OpenRouter cho mọi model :free (tài khoản chưa nạp $10): 20 yêu cầu/phút
