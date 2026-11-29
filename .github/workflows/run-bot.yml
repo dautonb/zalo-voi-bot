@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       duration_seconds:
-        description: "Số giây của phiên (để trống = dùng biến RUN_DURATION_SECONDS hoặc 240)"
+        description: "Số giây của phiên (để trống = dùng biến RUN_DURATION_SECONDS hoặc 20400 = 5 giờ 40 phút)"
         type: string
         required: false
 
@@ -30,9 +30,11 @@ concurrency:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    # Phiên mặc định 240s nên 15 phút là dư. Nếu đặt RUN_DURATION_SECONDS lớn hơn,
-    # hãy đặt thêm biến JOB_TIMEOUT_MINUTES lớn hơn (tối đa 360).
-    timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MINUTES || '15') }}
+    # Phiên mặc định 20400s = 340 phút, cộng ~10 phút dự phòng cho khởi động + lưu state.
+    # GitHub giới hạn mỗi job tối đa 360 phút. Nếu bạn giảm RUN_DURATION_SECONDS và muốn
+    # job tự bị huỷ sớm khi treo, đặt biến JOB_TIMEOUT_MINUTES nhỏ hơn
+    # (luôn để JOB_TIMEOUT_MINUTES*60 lớn hơn RUN_DURATION_SECONDS ít nhất vài phút).
+    timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MINUTES || '350') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
