@@ -2,7 +2,7 @@
 """Văn Voi - Zalo Group AI Bot chạy theo phiên trên GitHub Actions.
 
 Mỗi lần chạy (phiên) bot long-polling Zalo `getUpdates` trong RUN_DURATION_SECONDS giây
-(mặc định 240s), trả lời tin nhắn ngay khi có người @mention / reply bot, rồi lưu
+(mặc định 20400s ≈ 5 giờ 40 phút), trả lời tin nhắn ngay khi có người @mention / reply bot, rồi lưu
 state + lịch sử chat lên Repo Private và thoát (exit code 0).
 
 Lưu ý bảo mật: log của Repo Public ai cũng xem được nên bot KHÔNG log nội dung tin nhắn,

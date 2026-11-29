@@ -12,7 +12,7 @@ Bot Zalo đóng vai **Văn Voi**, chú chó 8 tuổi trung thành, thông thái 
 ```
                      ┌────────────────────────── GitHub Repo PUBLIC (mã nguồn) ───────────────────────────┐
  Zalo nhóm           │  Actions: run-bot.yml  (schedule 5 phút + tự nối phiên bằng workflow_dispatch)      │
- @Voi câu hỏi ─────► │      └─ python bot.py  (1 phiên = 240s)                                             │
+ @Voi câu hỏi ─────► │      └─ python bot.py  (1 phiên = 20400s ≈ 5h40)                                  │
       ▲              │            │ long-poll getUpdates  → trả lời trong vài giây                         │
       │              └────────────┼────────────────────────────────────────────────────────────────────────┘
       │ sendMessage               │                │ chat/completions
@@ -26,19 +26,23 @@ Bot Zalo đóng vai **Văn Voi**, chú chó 8 tuổi trung thành, thông thái 
 
 Mỗi phiên:
 1. Đọc `state.json` + kiểm tra repo trí nhớ thật sự là **private** (nếu public, bot từ chối chạy để không lộ lịch sử chat).
-2. Long-poll `getUpdates` liên tục trong `RUN_DURATION_SECONDS` giây (mặc định **240**).
+2. Long-poll `getUpdates` liên tục trong `RUN_DURATION_SECONDS` giây (mặc định **20400** ≈ 5 giờ 40 phút, dưới giới hạn 6 giờ/job của GitHub).
 3. Mỗi tin nhắn: làm sạch `@TênBot` → gọi OpenRouter (kèm tối đa 16 tin gần nhất của nhóm) → đổi Markdown thành văn bản thuần → chia nhỏ nếu > 1900 ký tự → gửi tin → gửi sticker.
 4. Hết giờ (hoặc bị huỷ bằng SIGTERM): lưu `last_offset` + lịch sử lên Repo Private rồi thoát với exit code 0.
 5. Bước cuối của workflow tự kích hoạt phiên kế tiếp (`gh workflow run`), còn `schedule` mỗi 5 phút là lưới an toàn nếu chuỗi bị đứt. Nhờ `concurrency`, chỉ có **một** phiên chạy tại một thời điểm.
 
-> **Về hai con số 240 giây và 20400 giây trong yêu cầu gốc:** mặc định mình dùng **240 giây**. Nếu muốn phiên rất dài (20400 giây ≈ 5 giờ 40 phút, vẫn dưới giới hạn 6 giờ của GitHub), tạo biến `RUN_DURATION_SECONDS = 20400` **và** `JOB_TIMEOUT_MINUTES = 350` (xem mục 5).
+> **Phiên dài 20400 giây:** mỗi phiên chạy gần 5 giờ 40 phút nên bot gần như online liên tục; khoảng "nối phiên" chỉ xảy ra khoảng 4 lần mỗi ngày. Hệ quả cần nhớ:
+> - **Đổi Secrets/Variables chỉ có hiệu lực ở phiên kế tiếp** (job đọc cấu hình lúc khởi động). Muốn áp dụng ngay: vào tab Actions → mở lần chạy đang chạy → **Cancel workflow**. Bot nhận SIGINT/SIGTERM nên vẫn lưu trí nhớ trước khi thoát, và phiên mới (đang xếp hàng từ `schedule`) sẽ bắt đầu ngay sau đó.
+> - Bấm **Run workflow** khi đang có phiên chạy thì phiên mới chỉ **xếp hàng chờ**, không chạy song song (cố ý, để không có hai bot cùng poll một token).
+> - Vì `schedule` 5 phút luôn có một lượt đang chờ và bị lượt sau thay thế, tab Actions sẽ hiện nhiều dòng **Canceled**. Đây chỉ là hiện tượng hiển thị, không ảnh hưởng gì. Nếu thấy rối, bạn có thể sửa `cron` thành `*/15 * * * *` hoặc `0 * * * *`.
+> - Nếu muốn phiên ngắn hơn (ví dụ 240 giây), đặt biến `RUN_DURATION_SECONDS=240` (tuỳ chọn thêm `JOB_TIMEOUT_MINUTES=15`).
 
 ### Những điều cần biết về Zalo Bot API
 - **Nhóm Zalo đang ở giai đoạn beta: bot chỉ nhận được tin khi có người `@mention` bot hoặc reply tin của bot.** Bot không thể "nghe" mọi tin trong nhóm, đây là giới hạn của Zalo chứ không phải của code.
 - `getUpdates` hết thời gian chờ mà không có tin sẽ trả lỗi `408`: bot coi đó là bình thường.
 - `getUpdates` và webhook loại trừ nhau. Nếu bot từng đặt webhook, Zalo trả `409`; bot tự gọi `deleteWebhook` rồi poll lại.
 - Tài liệu Zalo mình tìm được không nói rõ `getUpdates` có tham số `offset` hay không. Vì vậy bot làm **hai lớp**: (1) nếu Zalo trả về `update_id`, bot lưu `last_offset = id + 1` và gửi lại ở lần poll sau (nếu Zalo báo lỗi 400 vì `offset`, bot tự bỏ tham số này); (2) luôn lưu 300 `message_id` gần nhất vào `state.json` để **không bao giờ trả lời trùng**, dù Zalo có hỗ trợ `offset` hay không.
-- Giữa hai phiên có khoảng nối khoảng **20-40 giây** (khởi động runner). Zalo giữ tin trong hàng đợi bao lâu thì mình không tìm thấy tài liệu chính thức; nếu bạn thấy mất tin ở khoảng nối, hãy tăng `RUN_DURATION_SECONDS`.
+- Giữa hai phiên có khoảng nối khoảng **20-40 giây** (khởi động runner), với phiên 20400 giây thì chỉ xảy ra khoảng 4 lần/ngày. Zalo giữ tin trong hàng đợi bao lâu thì mình không tìm thấy tài liệu chính thức.
 - **Hạn mức gửi tin:** theo tài liệu của một số dự án cộng đồng, gói miễn phí của Zalo Bot giới hạn khoảng **3.000 tin nhắn gửi đi mỗi tháng** (hãy kiểm tra lại trong Zalo Bot Creator). Mỗi câu trả lời tốn 1 tin + 1 sticker (+ thêm nếu tin dài bị chia). Để tiết kiệm, đặt `STICKER_PROBABILITY=0.5`.
 
 ## 2. Cấu trúc dự án
@@ -124,8 +128,8 @@ Gõ kèm `@tên bot` (hoặc reply tin của bot):
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `RUN_DURATION_SECONDS` | `240` | Thời lượng một phiên (giây) |
-| `JOB_TIMEOUT_MINUTES` | `15` | Giới hạn thời gian của job. Nếu tăng `RUN_DURATION_SECONDS` hãy tăng cả biến này (tối đa 360) |
+| `RUN_DURATION_SECONDS` | `20400` | Thời lượng một phiên (giây). Mặc định ≈ 5 giờ 40 phút |
+| `JOB_TIMEOUT_MINUTES` | `350` | Giới hạn thời gian của job (tối đa 360). Luôn để `JOB_TIMEOUT_MINUTES × 60` lớn hơn `RUN_DURATION_SECONDS` ít nhất vài phút, nếu không job bị GitHub huỷ trước khi bot kết thúc sạch |
 | `AUTO_CHAIN` | bật | Đặt `false` để tắt việc tự nối phiên (khi đó chỉ còn `schedule`) |
 | `OPENROUTER_MODEL` | `openrouter/free` | Model chính |
 | `OPENROUTER_FALLBACK_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Model dự phòng khi model chính lỗi/429 |
@@ -192,6 +196,9 @@ zalo-voi-memory/
 - Chỉ cấp cho PAT quyền tối thiểu: **một** repo, **Contents: Read and write**. Đặt hạn dùng và nhớ gia hạn.
 - Đặt `ALLOWED_CHAT_IDS` để chỉ nhóm của bạn dùng được bot.
 - Lịch sử chat được gửi sang OpenRouter và nhà cung cấp model free. Đừng dùng bot cho thông tin nhạy cảm.
+
+### Lưu ý về điều khoản sử dụng GitHub Actions
+Điều khoản của GitHub (GitHub Terms for Additional Products and Features) quy định Actions dành cho quy trình phát triển phần mềm của repo đó, và nêu rõ ví dụ không nên dùng Actions như một phần của ứng dụng serverless; vi phạm có thể dẫn tới việc GitHub dừng job hoặc hạn chế quyền dùng Actions. Một con bot chat chạy gần như liên tục trên Actions có thể bị coi là nằm ngoài mục đích đó. Đây là rủi ro bạn nên tự cân nhắc (hãy đọc điều khoản hiện hành của GitHub), và nên có phương án dự phòng: cùng mã nguồn này chạy được trên VPS/máy cá nhân bằng `python bot.py` (chỉ cần đặt `RUN_DURATION_SECONDS` rất lớn hoặc bọc trong vòng lặp/systemd).
 
 ## 9. Chạy thử trên máy cá nhân (tuỳ chọn)
 
