@@ -5,7 +5,7 @@ Bot Zalo đóng vai **Văn Voi**, chú chó 8 tuổi trung thành, thông thái 
 - Python 3.11+, chỉ phụ thuộc thư viện `requests`.
 - Chạy theo **phiên** trên GitHub Actions (Repo **Public** → phút chạy miễn phí).
 - Trí nhớ (`state.json` + lịch sử từng nhóm) lưu ở một **Repo Private** riêng qua GitHub REST API.
-- AI: OpenRouter (mặc định model free).
+- AI: OpenRouter, 1 model chính + 2 model dự phòng, đều là model free (ID kết thúc bằng `:free`).
 
 ## 1. Cách hoạt động
 
@@ -17,7 +17,7 @@ Bot Zalo đóng vai **Văn Voi**, chú chó 8 tuổi trung thành, thông thái 
       │              └────────────┼────────────────────────────────────────────────────────────────────────┘
       │ sendMessage               │                │ chat/completions
       │ + sendSticker             ▼                ▼
-      └────────────── Zalo Bot API        OpenRouter (openrouter/free)
+      └────────────── Zalo Bot API        OpenRouter (1 chính + 2 dự phòng)
                                   │
                                   │ đọc/ghi state.json, chats/{chat_id}.json (GitHub Contents API + PAT)
                                   ▼
@@ -131,8 +131,9 @@ Gõ kèm `@tên bot` (hoặc reply tin của bot):
 | `RUN_DURATION_SECONDS` | `20400` | Thời lượng một phiên (giây). Mặc định ≈ 5 giờ 40 phút |
 | `JOB_TIMEOUT_MINUTES` | `350` | Giới hạn thời gian của job (tối đa 360). Luôn để `JOB_TIMEOUT_MINUTES × 60` lớn hơn `RUN_DURATION_SECONDS` ít nhất vài phút, nếu không job bị GitHub huỷ trước khi bot kết thúc sạch |
 | `AUTO_CHAIN` | bật | Đặt `false` để tắt việc tự nối phiên (khi đó chỉ còn `schedule`) |
-| `OPENROUTER_MODEL` | `openrouter/free` | Model chính |
-| `OPENROUTER_FALLBACK_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Model dự phòng khi model chính lỗi/429 |
+| `OPENROUTER_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Model chính (ID cụ thể trên OpenRouter) |
+| `OPENROUTER_FALLBACK_MODELS` | `google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free` | Các model dự phòng, cách nhau bằng dấu phẩy, thử theo thứ tự. Đặt `none` để tắt dự phòng. Nên chỉ dùng ID `:free` để không bị tính tiền. (Biến cũ `OPENROUTER_FALLBACK_MODEL` dạng một model vẫn được đọc nếu bạn không đặt biến mới) |
+| `MAX_TOKENS` | `1200` | Số token tối đa của mỗi câu trả lời (dư để model có chút "nghĩ" vẫn còn chỗ trả lời) |
 | `STICKER_IDS` | 23 ID mặc định trong `bot.py` (`DEFAULT_STICKER_IDS`) | Danh sách sticker ID cách nhau bằng dấu phẩy (không cần dấu nháy); bot chọn ngẫu nhiên một cái sau mỗi câu trả lời. Để trống hoặc không đặt thì dùng ID mặc định. Đặt ở tab **Variables** (lỡ đặt ở tab Secrets thì bot vẫn đọc được) |
 | `STICKER_PROBABILITY` | `1.0` | Xác suất gửi sticker (0 → 1). `0.5` = gửi một nửa số lần, tiết kiệm hạn mức; `0` = tắt hẳn sticker |
 | `ALLOWED_CHAT_IDS` | (trống = mọi nhóm) | Chỉ trả lời các `chat_id` này, nên đặt để người lạ thêm bot vào nhóm khác không ăn hết hạn mức AI |
@@ -154,8 +155,19 @@ Bot gửi sticker sau mỗi câu trả lời bằng ID mặc định trong `bot.
 
 Nếu một ID bị Zalo từ chối, bot ghi cảnh báo vào log và không dùng lại ID đó trong phiên đó. Câu trả lời vẫn có emoji 🐶🦴 do chính model viết.
 
-### Về model
-Mặc định gọi `openrouter/free`; nếu model đó lỗi hoặc bị `429` bot thử tiếp `baidu/ernie-5.5-flash-preview:free`. Nếu **cả hai** đều `429`, Voi trả lời: *"Ẳng ẳng! Voi chạy nhiều quá mệt rồi..."*. Mình chưa kiểm chứng được các model ID free này còn tồn tại hay không (danh sách free của OpenRouter thay đổi thường xuyên); nếu log báo `404`/lỗi model, hãy đổi `OPENROUTER_MODEL` / `OPENROUTER_FALLBACK_MODEL` sang model free khác trên https://openrouter.ai/models?max_price=0.
+### Về model (1 chính + 2 dự phòng)
+Thứ tự thử: **`baidu/ernie-5.5-flash-preview:free`** (chính, đã chạy ổn định trong log của bạn) → **`google/gemma-4-31b-it:free`** → **`google/gemma-4-26b-a4b-it:free`**. Tiêu chí chọn: chỉ dùng ID `:free` (không bao giờ bị tính tiền), là dòng chat/instruct đa ngôn ngữ (Gemma 4 hỗ trợ hơn 140 ngôn ngữ), và **tránh** những loại hay trả nội dung rỗng: bộ định tuyến `openrouter/free` (chọn model ngẫu nhiên), các model suy luận như Nemotron, Ling 3.2 Flash, Flint (dùng hết `max_tokens` cho phần "nghĩ"), và các model chuyên code. Danh sách free của OpenRouter thay đổi liên tục, danh sách này chọn theo thông tin ngày 23/11/2026; mình chưa gọi thử các model này bằng key thật, nên hãy chạy `check_only` (mục 3, Bước 7) để xác nhận.
+
+Cách bot xử lý lỗi:
+- **Nội dung rỗng, 5xx, lỗi mạng:** chuyển sang model kế tiếp. Nếu chỉ còn một model thì thử lại 1 lần.
+- **429 do nhà cung cấp phía sau của một model:** chuyển sang model kế tiếp.
+- **429 do hạn mức chung của OpenRouter** (log có chữ `free-models-per-day` hoặc `free-models-per-min`): hạn mức này dùng chung cho mọi model `:free` nên thử model khác vô ích, và mỗi lượt lỗi còn bị tính thêm. Bot dừng ngay, Voi trả lời "Ẳng ẳng! Voi chạy nhiều quá mệt rồi...", và nghỉ 15 phút (hạn mức ngày) hoặc 20 giây (hạn mức phút) trước khi gọi lại.
+- **404 (model bị gỡ):** bot bỏ model đó đến hết phiên và ghi log lỗi rõ ràng.
+- **Một model lỗi 3 lần liên tiếp:** tạm bỏ qua 10 phút.
+
+**Hạn mức của OpenRouter (rất quan trọng):** theo tài liệu OpenRouter, với tài khoản chưa nạp đủ $10, các model `:free` bị giới hạn **20 yêu cầu/phút và 50 yêu cầu/ngày** (reset 00:00 UTC), dùng chung cho mọi model free, và lượt lỗi cũng bị tính. Một nhóm hỏi hơn 50 lần/ngày sẽ chạm trần. Nạp một lần $10 credits sẽ nâng trần lên 1.000 yêu cầu/ngày và gọi model `:free` không trừ credits. Lệnh `check_only` cũng tốn 1 lượt cho mỗi model.
+
+Để đổi model: đặt biến `OPENROUTER_MODEL` và/hoặc `OPENROUTER_FALLBACK_MODELS` (ví dụ `modelA:free,modelB:free`) rồi Cancel phiên đang chạy. Xem danh sách free hiện tại tại https://openrouter.ai/models?max_price=0 và nên chọn model KHÔNG có nhãn reasoning.
 
 ## 6. Dữ liệu lưu trên Repo Private
 
@@ -185,7 +197,9 @@ zalo-voi-memory/
 | `getUpdates bị chặn (409)` | Đang có webhook; bot tự gọi `deleteWebhook`. Nếu vẫn lỗi, kiểm tra không có dịch vụ khác đang dùng cùng token |
 | Bot trả lời trùng / "chia nhau" tin | Có hai nơi cùng poll một token (ví dụ bạn đang chạy bot ở máy cá nhân trong lúc Actions chạy). Tắt một bên |
 | Bot không gửi sticker | Mở log của lần chạy và tìm các dòng sau khi bot khởi động. Trước hết nhớ rằng phiên dài 5 giờ 40 phút chỉ đọc cấu hình và dùng mã nguồn lúc khởi động, nên sau khi sửa code hoặc biến phải **Cancel phiên đang chạy**. Dòng `Sticker: N ID (...)` ngay sau `Zalo bot sẵn sàng` cho biết bot đang dùng ID từ biến `STICKER_IDS` hay ID mặc định trong code; không thấy dòng này nghĩa là phiên đang chạy bản code cũ. Nếu sau mỗi câu trả lời có dòng `Gửi sticker thất bại: Zalo API lỗi 425` thì ID sai/không hợp lệ (xem mục "Lấy sticker ID"); dòng `Đã gửi sticker` nghĩa là Zalo đã nhận lệnh. Bot cũng không gửi sticker khi câu trả lời là lời xin lỗi "Ẳng ẳng" (lỗi 429). Dùng `/sticker <id>` trong nhóm để thử riêng một ID |
-| Voi luôn trả lời "Ẳng ẳng! mệt rồi" | Model free đang bị giới hạn lượt (429). Đợi một lúc, hoặc đổi model, hoặc dùng key có nạp credit |
+| Voi luôn trả lời "Ẳng ẳng! mệt rồi" | Thường là chạm hạn mức **50 yêu cầu/ngày** của model free (xem log: `Chạm hạn mức CHUNG ... theo ngày`). Hạn mức reset 00:00 UTC; hoặc nạp một lần $10 credits để lên 1.000 yêu cầu/ngày |
+| Không biết Actions đang chạy bản mã / model nào | Xem 3 dòng ngay sau `Zalo bot sẵn sàng` trong log của phiên: `Bản mã: ...` (phải là `2026-11-29-r5` hoặc mới hơn), `Model (thử lần lượt): ...` (danh sách model đang dùng) và `Hạn mức free OpenRouter hôm nay: đã dùng X/Y, còn Z`. Nếu log thấy model `openrouter/free`, hoặc dòng 429 kiểu `Model ... bị rate limit (429)` không kèm chữ `từ nhà cung cấp` / `Chạm hạn mức CHUNG`, nghĩa là phiên đang chạy **mã cũ**: kiểm tra đã commit và push mã mới lên Repo Public chưa, đã Cancel phiên đang chạy chưa, và biến `OPENROUTER_MODEL` / `OPENROUTER_FALLBACK_MODEL(S)` trong tab Variables có đang ghi đè không |
+| Log có `Model ... không còn tồn tại (404)` | OpenRouter đã gỡ model đó (model free hay bị gỡ). Đổi `OPENROUTER_MODEL` / `OPENROUTER_FALLBACK_MODELS` |
 | Bot ngừng chạy sau vài tuần | GitHub **tự tắt workflow `schedule` của Repo Public sau 60 ngày không có hoạt động** (commit...). Vào tab Actions → bật lại workflow rồi **Run workflow** (hoặc push một commit nhỏ) |
 | Muốn dừng bot | Tạo biến `AUTO_CHAIN=false`, rồi bấm Cancel lần chạy hiện tại; hoặc Actions → workflow → **⋯ → Disable workflow** |
 

@@ -26,7 +26,7 @@ import requests
 
 from github_storage import BotMemory, GithubStorage, GithubStorageError
 from openrouter_client import (
-    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_FALLBACK_MODELS,
     DEFAULT_MODEL,
     DEFAULT_SYSTEM_PROMPT,
     EMPTY_MENTION_REPLY,
@@ -40,6 +40,9 @@ from openrouter_client import (
 log = logging.getLogger("voi.bot")
 
 ZALO_API_BASE = "https://bot-api.zaloplatforms.com"
+
+# Tăng số này mỗi khi sửa mã; được ghi ở đầu mỗi phiên để biết Actions đang chạy bản nào.
+BOT_VERSION = "2026-11-29-r5 (1 chính + 2 dự phòng)"
 
 # Danh sách sticker mặc định: sau mỗi câu trả lời bot chọn ngẫu nhiên một ID. Được dùng khi biến
 # STICKER_IDS chưa đặt hoặc để trống; đặt STICKER_IDS để thay bằng danh sách của bạn.
@@ -131,6 +134,16 @@ def env_list(name: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(p for p in parts if p))
 
 
+def fallback_models_from_env() -> tuple[str, ...]:
+    """OPENROUTER_FALLBACK_MODELS (cách nhau bằng dấu phẩy); 'none' = không dùng dự phòng."""
+    raw = env_list("OPENROUTER_FALLBACK_MODELS") or env_list("OPENROUTER_FALLBACK_MODEL")
+    if not raw:
+        return DEFAULT_FALLBACK_MODELS
+    if len(raw) == 1 and raw[0].lower() in ("none", "off", "no", "-"):
+        return ()
+    return raw
+
+
 @dataclass(frozen=True)
 class Config:
     zalo_token: str
@@ -143,7 +156,7 @@ class Config:
     run_duration: int
     poll_timeout: int
     model: str
-    fallback_model: str
+    fallback_models: tuple[str, ...]
     system_prompt: str
     max_tokens: int
     temperature: float
@@ -179,9 +192,9 @@ class Config:
             run_duration=env_int("RUN_DURATION_SECONDS", 20400, minimum=5),
             poll_timeout=env_int("POLL_TIMEOUT_SECONDS", 25, minimum=1, maximum=30),
             model=env_str("OPENROUTER_MODEL", DEFAULT_MODEL),
-            fallback_model=env_str("OPENROUTER_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL),
+            fallback_models=fallback_models_from_env(),
             system_prompt=env_str("SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
-            max_tokens=env_int("MAX_TOKENS", 700, minimum=50, maximum=4000),
+            max_tokens=env_int("MAX_TOKENS", 1200, minimum=50, maximum=4000),
             temperature=env_float("TEMPERATURE", 0.8, 0.0, 2.0),
             llm_timeout=env_int("LLM_TIMEOUT_SECONDS", 60, minimum=10, maximum=180),
             max_history=env_int("MAX_HISTORY_MESSAGES", 16, minimum=2, maximum=60),
@@ -226,6 +239,17 @@ def setup_logging(secrets: list[str]) -> None:
     root.handlers[:] = [handler]
     root.setLevel(logging.INFO)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+def describe_quota(quota: dict[str, Any] | None) -> str:
+    """Mô tả hạn mức free của OpenRouter hôm nay (chuỗi rỗng nếu không đọc được)."""
+    if not quota:
+        return ""
+    used, limit, remaining = quota.get("used"), quota.get("limit"), quota.get("remaining")
+    text = f"Hạn mức free OpenRouter hôm nay: đã dùng {used}/{limit}, còn {remaining}"
+    if str(remaining).strip() == "0":
+        text += " (HẾT, reset lúc 00:00 UTC = 07:00 giờ Việt Nam; nạp $10 credits để lên 1.000 yêu cầu/ngày)"
+    return text
 
 
 def chat_tag(chat_id: str) -> str:
@@ -407,6 +431,14 @@ class VoiBot:
         if not self.names:
             log.warning("Chưa biết tên bot để lọc @mention - hãy đặt secret BOT_NAME đúng tên bot trên Zalo")
         self._log_sticker_config()
+        self._log_llm_config()
+
+    def _log_llm_config(self) -> None:
+        log.info("Bản mã: %s", BOT_VERSION)
+        log.info("Model (thử lần lượt): %s", " → ".join(self.llm.models))
+        quota_line = describe_quota(self.llm.free_quota())
+        if quota_line:
+            log.info("%s", quota_line)
 
     def _log_sticker_config(self) -> None:
         ids = self.cfg.sticker_ids
@@ -663,9 +695,17 @@ def run_check(cfg: Config, zalo: ZaloClient, llm: OpenRouterClient, storage: Git
     except GithubStorageError as exc:
         ok = False
         log.error("❌ GitHub: %s", exc)
+    log.info(
+        "ℹ️ Kiểm tra %d model (mỗi model tốn 1 lượt trong hạn mức free của OpenRouter): %s",
+        len(llm.models),
+        ", ".join(llm.models),
+    )
+    quota_line = describe_quota(llm.free_quota())
+    if quota_line:
+        log.info("ℹ️ %s", quota_line)
     for model in llm.models:
         try:
-            llm.call_model(model, [{"role": "user", "content": "Chào Voi!"}], max_tokens=60)
+            llm.call_model(model, [{"role": "user", "content": "Chào Voi!"}], max_tokens=120)
             log.info("✅ OpenRouter: model %s trả lời được", model)
         except RateLimitError:
             log.warning("⚠️ OpenRouter: model %s đang bị rate limit (429) - key vẫn hợp lệ", model)
@@ -711,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     llm = OpenRouterClient(
         cfg.openrouter_key,
         model=cfg.model,
-        fallback_model=cfg.fallback_model,
+        fallback_models=cfg.fallback_models,
         system_prompt=cfg.system_prompt,
         timeout=cfg.llm_timeout,
         max_tokens=cfg.max_tokens,

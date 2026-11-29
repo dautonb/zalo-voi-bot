@@ -4,20 +4,35 @@ Module này không in nội dung tin nhắn ra log (log của Repo Public ai cũ
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 import requests
 
 log = logging.getLogger("voi.llm")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "openrouter/free"
-DEFAULT_FALLBACK_MODEL = "baidu/ernie-5.5-flash-preview:free"
+# Model chính: chọn vì đã chạy ổn định thực tế (trả lời nhanh, không trả nội dung rỗng).
+DEFAULT_MODEL = "baidu/ernie-5.5-flash-preview:free"
+# Hai model dự phòng (chỉ dùng ID ":free" nên không bao giờ bị tính tiền). Chọn dòng chat/instruct
+# đa ngôn ngữ (Gemma 4); cố ý KHÔNG chọn router (openrouter/free) và các model suy luận như
+# Nemotron / Ling / Flint vì hay dùng hết max_tokens cho phần "nghĩ" và trả về nội dung rỗng.
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+)
+
+# Hạn mức chung của OpenRouter cho mọi model :free (tài khoản chưa nạp $10): 20 yêu cầu/phút
+# và 50 yêu cầu/ngày, lượt lỗi cũng bị tính. Chạm hạn mức này thì thử model khác cũng vô ích.
+FAIL_STREAK_LIMIT = 3  # 1 model lỗi liên tiếp từng này lần → tạm bỏ qua
+PENALTY_SECONDS = 600  # ... trong 10 phút
+COOLDOWN_DAILY_SECONDS = 900  # chạm hạn mức theo ngày → nghỉ 15 phút rồi thử lại
+COOLDOWN_MINUTE_SECONDS = 20  # chạm hạn mức theo phút → nghỉ 20 giây
 
 ZALO_MAX_LEN = 2000  # giới hạn của Zalo cho 1 tin nhắn
 SAFE_CHUNK_LEN = 1900  # chia nhỏ ở mức an toàn
@@ -82,9 +97,62 @@ EMPTY_MENTION_REPLY = "Gâu gâu! Voi nghe nè, chủ nhân cần gì cứ nói 
 class LLMError(Exception):
     """Lỗi chung khi gọi OpenRouter."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class RateLimitError(LLMError):
-    """OpenRouter trả 429 (hết lượt gói free)."""
+    """OpenRouter trả 429.
+
+    global_cap=True: chạm hạn mức CHUNG của mọi model :free trên tài khoản nên thử model khác
+    cũng vô ích (và còn tốn thêm lượt). daily=True: đó là hạn mức theo ngày.
+    """
+
+    def __init__(self, message: str, global_cap: bool = False, daily: bool = False) -> None:
+        super().__init__(message, status=429)
+        self.global_cap = global_cap
+        self.daily = daily
+
+
+def classify_rate_limit(data: Any, headers: Any = None) -> RateLimitError:
+    """Phân biệt 429 do hạn mức chung của OpenRouter với 429 do nhà cung cấp phía sau."""
+    try:
+        text = json.dumps(data, ensure_ascii=False).lower() if data is not None else ""
+    except (TypeError, ValueError):
+        text = ""
+    daily = "free-models-per-day" in text
+    global_cap = daily or "free-models-per-min" in text
+    remaining = None
+    if headers is not None:
+        remaining = headers.get("X-RateLimit-Remaining")
+    err = data.get("error") if isinstance(data, dict) else None
+    meta = err.get("metadata") if isinstance(err, dict) else None
+    hdrs = meta.get("headers") if isinstance(meta, dict) else None
+    if isinstance(hdrs, dict):
+        for key, value in hdrs.items():
+            if str(key).lower() == "x-ratelimit-remaining":
+                remaining = value
+    if remaining is not None and str(remaining).strip() == "0":
+        global_cap = True
+    return RateLimitError("HTTP 429", global_cap=global_cap, daily=daily)
+
+
+def _find_key(node: Any, key: str) -> Any:
+    """Tìm đệ quy một khoá trong JSON lồng nhau."""
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for value in node.values():
+            found = _find_key(value, key)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _find_key(value, key)
+            if found is not None:
+                return found
+    return None
 
 
 @dataclass
@@ -115,21 +183,27 @@ class OpenRouterClient:
         self,
         api_key: str,
         model: str = DEFAULT_MODEL,
-        fallback_model: str | None = DEFAULT_FALLBACK_MODEL,
+        fallback_models: Sequence[str] = DEFAULT_FALLBACK_MODELS,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         timeout: int = 60,
-        max_tokens: int = 700,
+        max_tokens: int = 1200,
         temperature: float = 0.8,
     ) -> None:
         self.api_key = api_key
-        self.models = [model]
-        if fallback_model and fallback_model != model:
-            self.models.append(fallback_model)
+        self.models: list[str] = [model]
+        for fallback in fallback_models:
+            if fallback and fallback not in self.models:
+                self.models.append(fallback)
         self.system_prompt = system_prompt
         self.timeout = timeout
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.session = requests.Session()
+        # trạng thái sức khoẻ trong 1 phiên
+        self._dead: set[str] = set()  # model trả 404 (đã gỡ / hết hạn)
+        self._fail_streak: dict[str, int] = {}
+        self._penalty_until: dict[str, float] = {}
+        self._cooldown_until = 0.0
         repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
         self.headers = {
             "Authorization": f"Bearer {api_key}",
@@ -156,23 +230,26 @@ class OpenRouterClient:
         except requests.RequestException as exc:
             raise LLMError(f"lỗi mạng ({type(exc).__name__})") from None
 
-        if resp.status_code == 429:
-            raise RateLimitError("HTTP 429")
-        if resp.status_code >= 400:
-            raise LLMError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-
         try:
             data = resp.json()
         except ValueError:
-            raise LLMError("phản hồi không phải JSON") from None
+            data = None
+
+        if resp.status_code == 429:
+            raise classify_rate_limit(data, resp.headers)
+        if resp.status_code >= 400:
+            raise LLMError(f"HTTP {resp.status_code}: {resp.text[:200]}", status=resp.status_code)
+        if data is None:
+            raise LLMError("phản hồi không phải JSON")
 
         # OpenRouter đôi khi trả HTTP 200 nhưng body là {"error": {...}}
         err = data.get("error") if isinstance(data, dict) else None
         if err:
             code = err.get("code") if isinstance(err, dict) else None
             if str(code) == "429":
-                raise RateLimitError("error.code 429")
-            raise LLMError(f"error trong body: {str(err)[:200]}")
+                raise classify_rate_limit(data)
+            status = int(code) if str(code).isdigit() else None
+            raise LLMError(f"error trong body: {str(err)[:200]}", status=status)
 
         try:
             content = data["choices"][0]["message"].get("content")
@@ -184,29 +261,101 @@ class OpenRouterClient:
             raise LLMError("model trả về nội dung rỗng")
         return text
 
+    # -- hạn mức free còn lại hôm nay (best-effort, không bao giờ raise) -----
+    def free_quota(self) -> dict[str, Any] | None:
+        """Đọc free_model_daily_requests (used/limit/remaining) từ GET /api/v1/key.
+
+        Chỉ trả về các con số hạn mức; tuyệt đối không trả về/ghi log nhãn key.
+        """
+        url = OPENROUTER_URL.rsplit("/chat/completions", 1)[0] + "/key"
+        try:
+            resp = self.session.get(url, headers={"Authorization": f"Bearer {self.api_key}"}, timeout=10)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+        except (requests.RequestException, ValueError):
+            return None
+        found = _find_key(data, "free_model_daily_requests")
+        if not isinstance(found, dict):
+            return None
+        return {k: found.get(k) for k in ("used", "limit", "remaining")}
+
+    # -- chọn thứ tự model ----------------------------------------------
+    def _candidates(self) -> list[str]:
+        now = time.monotonic()
+        alive = [m for m in self.models if m not in self._dead]
+        healthy = [m for m in alive if self._penalty_until.get(m, 0.0) <= now]
+        return healthy or alive
+
+    def _record_failure(self, model: str) -> None:
+        streak = self._fail_streak.get(model, 0) + 1
+        self._fail_streak[model] = streak
+        if streak >= FAIL_STREAK_LIMIT and len(self.models) > 1:
+            self._fail_streak[model] = 0
+            self._penalty_until[model] = time.monotonic() + PENALTY_SECONDS
+            log.warning(
+                "Model %s lỗi %d lần liên tiếp, tạm bỏ qua %d phút", model, streak, PENALTY_SECONDS // 60
+            )
+
     # -- trả lời (không bao giờ raise) -----------------------------------
     def reply(self, history: list[dict[str, str]]) -> LLMResult:
         """history: [{"role": "user"|"assistant", "content": "..."}], tin cuối là của user."""
+        remaining_cooldown = self._cooldown_until - time.monotonic()
+        if remaining_cooldown > 0:
+            log.info("Đang nghỉ do chạm hạn mức OpenRouter (còn %ds), không gọi model", remaining_cooldown)
+            return LLMResult(text=RATE_LIMIT_REPLY, ok=False, rate_limited=True)
+
+        candidates = self._candidates()
+        if not candidates:
+            log.error("Mọi model đều không dùng được (404). Hãy đổi OPENROUTER_MODEL / OPENROUTER_FALLBACK_MODELS")
+            return LLMResult(text=ERROR_REPLY, ok=False)
+
         messages = [{"role": "system", "content": self.system_prompt}] + history
         rate_limited = False
-        for model in self.models:
-            started = time.monotonic()
-            try:
-                raw = self.call_model(model, messages)
-            except RateLimitError:
-                rate_limited = True
-                log.warning("Model %s bị rate limit (429)", model)
-                continue
-            except LLMError as exc:
-                log.warning("Model %s lỗi: %s", model, exc)
-                continue
-            text = format_for_zalo(raw)
-            if text:
-                log.info(
-                    "LLM OK model=%s %.1fs %d ký tự", model, time.monotonic() - started, len(text)
-                )
-                return LLMResult(text=text, ok=True)
-            log.warning("Model %s trả về nội dung rỗng sau khi làm sạch", model)
+        # Chỉ còn 1 model → thử lại 1 lần khi gặp lỗi tạm thời (mạng, 5xx, nội dung rỗng).
+        tries = 2 if len(candidates) == 1 else 1
+        for model in candidates:
+            for attempt in range(tries):
+                retry_left = attempt + 1 < tries
+                started = time.monotonic()
+                try:
+                    raw = self.call_model(model, messages)
+                except RateLimitError as exc:
+                    rate_limited = True
+                    if exc.global_cap:
+                        wait = COOLDOWN_DAILY_SECONDS if exc.daily else COOLDOWN_MINUTE_SECONDS
+                        self._cooldown_until = time.monotonic() + wait
+                        log.warning(
+                            "Chạm hạn mức CHUNG của model free (%s): không thử model khác, nghỉ %ds",
+                            "theo ngày" if exc.daily else "theo phút",
+                            wait,
+                        )
+                        return LLMResult(text=RATE_LIMIT_REPLY, ok=False, rate_limited=True)
+                    log.warning("Model %s bị rate limit (429) từ nhà cung cấp, thử model kế tiếp", model)
+                    break
+                except LLMError as exc:
+                    if exc.status == 404:
+                        self._dead.add(model)
+                        log.error(
+                            "Model %s không còn tồn tại (404), bỏ qua đến hết phiên. Hãy đổi cấu hình model", model
+                        )
+                        break
+                    self._record_failure(model)
+                    log.warning("Model %s lỗi: %s%s", model, exc, ", thử lại" if retry_left else "")
+                    if retry_left:
+                        time.sleep(1.0)
+                    continue
+                text = format_for_zalo(raw)
+                if text:
+                    self._fail_streak[model] = 0
+                    log.info(
+                        "LLM OK model=%s %.1fs %d ký tự", model, time.monotonic() - started, len(text)
+                    )
+                    return LLMResult(text=text, ok=True)
+                self._record_failure(model)
+                log.warning("Model %s trả về nội dung rỗng sau khi làm sạch", model)
+                if retry_left:
+                    time.sleep(1.0)
         if rate_limited:
             return LLMResult(text=RATE_LIMIT_REPLY, ok=False, rate_limited=True)
         return LLMResult(text=ERROR_REPLY, ok=False)
