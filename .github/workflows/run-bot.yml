@@ -61,7 +61,7 @@ jobs:
           CHECK_ONLY: ${{ inputs.check_only }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
           OPENROUTER_FALLBACK_MODEL: ${{ vars.OPENROUTER_FALLBACK_MODEL }}
-          STICKER_IDS: ${{ vars.STICKER_IDS }}
+          STICKER_IDS: ${{ vars.STICKER_IDS || secrets.STICKER_IDS }}
           STICKER_PROBABILITY: ${{ vars.STICKER_PROBABILITY }}
           ALLOWED_CHAT_IDS: ${{ vars.ALLOWED_CHAT_IDS }}
           ALLOW_PRIVATE: ${{ vars.ALLOW_PRIVATE }}
