@@ -23,8 +23,6 @@ DEFAULT_MODEL = "particle-ai/particle-1:free"
 # đa ngôn ngữ (Gemma 4); cố ý KHÔNG chọn router (openrouter/free) và các model suy luận như
 # Nemotron / Ling / Flint vì hay dùng hết max_tokens cho phần "nghĩ" và trả về nội dung rỗng.
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
     "baidu/ernie-5.5-flash-preview:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free",
