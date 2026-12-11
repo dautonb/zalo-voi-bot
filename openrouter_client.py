@@ -18,7 +18,7 @@ log = logging.getLogger("voi.llm")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # Model chính: chọn vì đã chạy ổn định thực tế (trả lời nhanh, không trả nội dung rỗng).
-DEFAULT_MODEL = "particle-ai/particle-1:free"
+DEFAULT_MODEL = "meta/muse-ember-1.1:free"
 # Hai model dự phòng (chỉ dùng ID ":free" nên không bao giờ bị tính tiền). Chọn dòng chat/instruct
 # đa ngôn ngữ (Gemma 4); cố ý KHÔNG chọn router (openrouter/free) và các model suy luận như
 # Nemotron / Ling / Flint vì hay dùng hết max_tokens cho phần "nghĩ" và trả về nội dung rỗng.
